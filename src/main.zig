@@ -5,17 +5,32 @@ const sqrt = std.math.sqrt;
 const raytracing = @import("raytracing");
 
 const Color = Vec3;
-const Color_Dep = 255.999;
 
 fn write_color(writer: *std.Io.Writer, unit_color: Color) !void {
+    const Color_Dep = 255.999;
     const r = @as(usize, @floor(unit_color.x() * Color_Dep));
     const g = @as(usize, @floor(unit_color.y() * Color_Dep));
     const b = @as(usize, @floor(unit_color.z() * Color_Dep));
+    
+    // const Color_Dep = 256;
+    // const range = Interval.init(0, 0.999);
+    // const r = range.clamp(unit_color.x()) * Color_Dep;
+    // const g = range.clamp(unit_color.y()) * Color_Dep;
+    // const b = range.clamp(unit_color.y()) * Color_Dep;
     try writer.print("{d} {d} {d}\n", .{ r, g, b });
 }
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
+    var prng = std.Random.DefaultPrng.init(blk: {
+        // 也可以固定一个种子, 比如 12345
+        var seed: u64 = undefined;
+        // 使用 io.random 填充种子
+        io.random(std.mem.asBytes(&seed));
+        break :blk seed;
+    });
+    const rand = prng.random();
+
     const file = try std.Io.Dir.cwd().createFile(
         io,
         "image.ppm",
@@ -32,9 +47,11 @@ pub fn main(init: std.process.Init) !void {
     };
     try init_world(&current_world);
 
-    var current_camera = Camera{ .image_width = 1080 };
+    var current_camera = Camera{
+        .image_width = 400,
+        .samples_pre_pixel = 10};
     current_camera.init();
-    try current_camera.render(&file_writer.interface, &current_world);
+    try current_camera.render(&file_writer.interface, rand, &current_world);
 
     try file_writer.flush();
 }
@@ -103,6 +120,7 @@ pub const Camera = struct {
     Viewport_Height: f64 = 2.0,
     focal_length: f64 = 1.0,
     camera_center: Point = Point.init(0, 0, 0),
+    samples_pre_pixel: usize = 10,
 
     image_height: usize = undefined,
     Viewport_Width: f64 = undefined,
@@ -113,6 +131,7 @@ pub const Camera = struct {
 
     viewport_upper_left: Point = undefined,
     pixel00_loc: Point = undefined,
+    samples_pre_pixel_scale: f64 = undefined,
 
     fn init(self: *Camera) void {
         self.image_height = @max(1, @as(usize, @floor(@as(f64, @floatFromInt(self.image_width)) / self.aspect_ratio)));
@@ -127,15 +146,8 @@ pub const Camera = struct {
         self.viewport_upper_left = self.camera_center.sub(Vec3.init(0, 0, self.focal_length)).sub(self.viewport_u.div_scalar(2)).sub(self.viewport_v.div_scalar(2));
         self.pixel00_loc = self.viewport_upper_left.sub(self.pixel_delta_u.div_scalar(2))
             .sub(self.pixel_delta_v.div_scalar(2));
-    }
 
-    fn render(self: *const Camera, writer: *std.Io.Writer, world: *const World) !void {
-        const w = self.image_width;
-        const h = self.image_height;
-        const camera_center = self.camera_center;
-        const pixel_delta_u = self.pixel_delta_u;
-        const pixel_delta_v = self.pixel_delta_v;
-        const pixel00_loc = self.pixel00_loc;
+        self.samples_pre_pixel_scale = 1.0 / @as(f64, @floatFromInt(self.samples_pre_pixel));
 
         std.debug.print("\n>>> image_w: {any} \n", .{self.image_width});
         std.debug.print("\n>>> image_h: {any} \n", .{self.image_height});
@@ -143,21 +155,68 @@ pub const Camera = struct {
         std.debug.print("\n>>> viewport_h: {any} \n", .{self.Viewport_Height});
         std.debug.print("\n>>> pixel_delta_u: {any} \n", .{self.pixel_delta_u});
         std.debug.print("\n>>> pixel_delta_v: {any} \n", .{self.pixel_delta_v});
+        std.debug.print("\n>>> sample: {any} \n", .{self.samples_pre_pixel});
+        std.debug.print("\n>>> sample_scale: {any} \n", .{self.samples_pre_pixel_scale});
+    }
+
+    fn render(self: *const Camera, writer: *std.Io.Writer, rand: std.Random, world: *const World) !void {
+        const w = self.image_width;
+        const h = self.image_height;
 
         try writer.print("P3\n{d} {d}\n255\n", .{ w, h });
         for (0..h) |j| {
             std.debug.print("\rscanlines . remain: {d} ", .{h - j});
             for (0..w) |i| {
-                const pixel_center = pixel00_loc
-                    .add(pixel_delta_u.scale(i))
-                    .add(pixel_delta_v.scale(j));
-                const ray_direction = pixel_center.sub(camera_center);
-                const r: Ray = .init(camera_center, ray_direction);
-                const color = ray_color(r, world);
+                var color_sum = Vec3.zero_vec3;
+
+                for (0..self.samples_pre_pixel) |_| {
+                    const r = self.get_ray(i, j, rand);
+                    const single_color = ray_color(r, world);
+                    color_sum = color_sum.add(single_color);
+                }
+                const color = color_sum.scale(self.samples_pre_pixel_scale);
                 try write_color(writer, color);
             }
         }
         std.debug.print("\rDone.           ", .{});
+    }
+
+    fn get_ray(self: Camera, i: usize, j: usize, rand: std.Random) Ray {
+        const camera_center = self.camera_center;
+        const pixel_delta_u = self.pixel_delta_u;
+        const pixel_delta_v = self.pixel_delta_v;
+        const pixel00_loc = self.pixel00_loc;
+
+        const rand_offset_pixel = sample_square(rand);
+        
+        const rand_pixel = pixel00_loc
+            .add(pixel_delta_u.scale(
+                @as(f64, @floatFromInt(i)) + rand_offset_pixel.x()
+            ))
+            .add(pixel_delta_v.scale(
+                @as(f64, @floatFromInt(j)) + rand_offset_pixel.y()
+            ));
+
+        const ray_direction = rand_pixel.sub(camera_center);
+        return Ray.init(camera_center, ray_direction);
+    }
+    fn sample_square(rand: std.Random) Vec3 {
+        return Vec3.init(rand.float(f64) - 0.5, rand.float(f64) - 0.5, 0);
+    }
+    fn ray_color(ray: Ray, world: *const World) Color {
+        const hit = world.hit(ray, Interval.plus);
+        if (hit) |hit_record| {
+            return hit_record.normal.add(Vec3.splat(1.0)).scale(0.5);
+        }
+        // [-1,1]
+        const unit_dir = ray.direction.unitVector();
+        // [0,1] a=(y-min)/(max-min)=(y+1)/2
+        const a = 0.5 * (unit_dir.y() + 1.0);
+        const start_color = Color.init(1.0, 1.0, 1.0);
+        const end_color = Color.init(0.5, 0.7, 1.0);
+        const color = start_color.scale(1 - a).add(end_color.scale(a));
+
+        return color;
     }
 };
 pub const Interval = struct {
@@ -188,6 +247,11 @@ pub const Interval = struct {
     }
     pub fn surround(self: Interval, x: f64) bool {
         return self.min < x and x < self.max;
+    }
+    pub fn clamp(self: Interval, x: f64) f64 {
+        if (x < self.min) return self.min;
+        if (x > self.max) return self.max;
+        return x;
     }
 };
 pub const Sphere = struct {
@@ -225,22 +289,6 @@ pub const Sphere = struct {
     }
 };
 
-fn ray_color(ray: Ray, world: *const World) Color {
-    const hit = world.hit(ray, Interval.plus);
-    if (hit) |hit_record| {
-        return hit_record.normal.add(Vec3.splat(1.0)).scale(0.5);
-    }
-    // [-1,1]
-    const unit_dir = ray.direction.unitVector();
-    // [0,1] a=(y-min)/(max-min)=(y+1)/2
-    const a = 0.5 * (unit_dir.y() + 1.0);
-    const start_color = Color.init(1.0, 1.0, 1.0);
-    const end_color = Color.init(0.5, 0.7, 1.0);
-    const color = start_color.scale(1 - a).add(end_color.scale(a));
-
-    return color;
-}
-
 const Point = Vec3;
 pub const Ray = struct {
     origin: Point,
@@ -259,6 +307,9 @@ pub const Ray = struct {
 };
 pub const Vec3 = struct {
     v: @Vector(3, f64),
+
+    const zero_vec3: Vec3 = .splat(0);
+
     pub fn init(x_point: f64, y_point: f64, z_point: f64) Vec3 {
         return .{ .v = .{ x_point, y_point, z_point } };
     }
