@@ -146,8 +146,8 @@ pub const Camera = struct {
         self.pixel_delta_v = self.viewport_v.div_scalar(self.image_height);
 
         self.viewport_upper_left = self.camera_center.sub(Vec3.init(0, 0, self.focal_length)).sub(self.viewport_u.div_scalar(2)).sub(self.viewport_v.div_scalar(2));
-        self.pixel00_loc = self.viewport_upper_left.sub(self.pixel_delta_u.div_scalar(2))
-            .sub(self.pixel_delta_v.div_scalar(2));
+        self.pixel00_loc = self.viewport_upper_left.add(self.pixel_delta_u.div_scalar(2))
+            .add(self.pixel_delta_v.div_scalar(2));
 
         self.samples_pre_pixel_scale = 1.0 / @as(f64, @floatFromInt(self.samples_pre_pixel));
 
@@ -244,7 +244,7 @@ pub const Camera = struct {
 
             // 郎伯反射
             const new_direction = random_on_hemisphere(rand, hit_record.normal);
-            const new_ray : Ray =   Ray.init(hit_record.p,  hit_record.normal.add(new_direction));
+            const new_ray: Ray = Ray.init(hit_record.p, hit_record.normal.add(new_direction));
             return ray_color(rand, new_ray, world, depth - 1).scale(0.5);
         }
         // [-1,1]
