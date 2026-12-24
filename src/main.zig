@@ -11,7 +11,7 @@ fn write_color(writer: *std.Io.Writer, unit_color: Color) !void {
     const r = @as(usize, @floor(unit_color.x() * Color_Dep));
     const g = @as(usize, @floor(unit_color.y() * Color_Dep));
     const b = @as(usize, @floor(unit_color.z() * Color_Dep));
-    
+
     // const Color_Dep = 256;
     // const range = Interval.init(0, 0.999);
     // const r = range.clamp(unit_color.x()) * Color_Dep;
@@ -48,8 +48,9 @@ pub fn main(init: std.process.Init) !void {
     try init_world(&current_world);
 
     var current_camera = Camera{
-        .image_width = 400,
-        .samples_pre_pixel = 10};
+        // .image_width = 400,
+        // .samples_pre_pixel = 10
+    };
     current_camera.init();
     try current_camera.render(&file_writer.interface, rand, &current_world);
 
@@ -120,7 +121,8 @@ pub const Camera = struct {
     Viewport_Height: f64 = 2.0,
     focal_length: f64 = 1.0,
     camera_center: Point = Point.init(0, 0, 0),
-    samples_pre_pixel: usize = 10,
+    samples_pre_pixel: usize = 10, // 抗锯齿, 随机位置的次数, 颜色取平均
+    max_depth: usize = 10, // 计算漫反射颜色的最大深度, 防止爆栈
 
     image_height: usize = undefined,
     Viewport_Width: f64 = undefined,
@@ -162,16 +164,17 @@ pub const Camera = struct {
     fn render(self: *const Camera, writer: *std.Io.Writer, rand: std.Random, world: *const World) !void {
         const w = self.image_width;
         const h = self.image_height;
+        const max_depth = self.max_depth;
 
         try writer.print("P3\n{d} {d}\n255\n", .{ w, h });
         for (0..h) |j| {
             std.debug.print("\rscanlines . remain: {d} ", .{h - j});
             for (0..w) |i| {
-                var color_sum = Vec3.zero_vec3;
+                var color_sum = Vec3.zero;
 
                 for (0..self.samples_pre_pixel) |_| {
                     const r = self.get_ray(i, j, rand);
-                    const single_color = ray_color(r, world);
+                    const single_color = ray_color(rand, r, world, max_depth);
                     color_sum = color_sum.add(single_color);
                 }
                 const color = color_sum.scale(self.samples_pre_pixel_scale);
@@ -188,14 +191,10 @@ pub const Camera = struct {
         const pixel00_loc = self.pixel00_loc;
 
         const rand_offset_pixel = sample_square(rand);
-        
+
         const rand_pixel = pixel00_loc
-            .add(pixel_delta_u.scale(
-                @as(f64, @floatFromInt(i)) + rand_offset_pixel.x()
-            ))
-            .add(pixel_delta_v.scale(
-                @as(f64, @floatFromInt(j)) + rand_offset_pixel.y()
-            ));
+            .add(pixel_delta_u.scale(@as(f64, @floatFromInt(i)) + rand_offset_pixel.x()))
+            .add(pixel_delta_v.scale(@as(f64, @floatFromInt(j)) + rand_offset_pixel.y()));
 
         const ray_direction = rand_pixel.sub(camera_center);
         return Ray.init(camera_center, ray_direction);
@@ -203,10 +202,45 @@ pub const Camera = struct {
     fn sample_square(rand: std.Random) Vec3 {
         return Vec3.init(rand.float(f64) - 0.5, rand.float(f64) - 0.5, 0);
     }
-    fn ray_color(ray: Ray, world: *const World) Color {
-        const hit = world.hit(ray, Interval.plus);
+
+    // 返回单位球内的随机向量
+    fn random_unit_square(rand: std.Random) Vec3 {
+        var lensq: f64 = 0;
+        var square_vec3: Vec3 = undefined;
+        while (true) {
+            const cube_vec3 = Vec3.random_range(rand, -1, 1);
+            lensq = cube_vec3.dot_self();
+            // 很小的浮点数平方可能会等于0, 导致归一化为无穷大, f64时需要大于 e-160
+            if (lensq <= 1 and lensq > 1.0e-160) {
+                square_vec3 = cube_vec3;
+                break;
+            }
+        }
+
+        const len = sqrt(lensq);
+        return square_vec3.scale(len);
+    }
+    fn random_on_hemisphere(rand: std.Random, normal: Vec3) Vec3 {
+        const r = random_unit_square(rand);
+        if (normal.dot(r) > 0) {
+            return r;
+        } else {
+            return r.scale(-1);
+        }
+    }
+    fn ray_color(rand: std.Random, ray: Ray, world: *const World, depth: usize) Color {
+        if (depth <= 0) {
+            return Color.zero;
+        }
+
+        // 将t的最小值设为 0.001, 是因为浮点数不是理想的实数, 计算可能导致计算的光线和物体相交的点与实际相差一点点
+        // 可能计算交点刚好在球的外部一点点, 然后新的反射光线又和球相交
+        // 如果最小值是0, 相当于反射光的起点就是和球相交的交点
+        const hit = world.hit(ray, Interval.nature.set_min(0.001));
         if (hit) |hit_record| {
-            return hit_record.normal.add(Vec3.splat(1.0)).scale(0.5);
+            const new_direction = random_on_hemisphere(rand, hit_record.normal);
+            const new_ray = Ray.init(hit_record.p, new_direction);
+            return ray_color(rand, new_ray, world, depth - 1).scale(0.5);
         }
         // [-1,1]
         const unit_dir = ray.direction.unitVector();
@@ -226,7 +260,7 @@ pub const Interval = struct {
     const empty = Interval.init(std.math.floatMax(f64), std.math.floatMin(f64));
     const universe = Interval.init(std.math.floatMin(f64), std.math.floatMax(f64));
 
-    const plus = Interval.init(0, std.math.floatMax(f64));
+    const nature = Interval.init(0, std.math.floatMax(f64));
 
     pub fn init(min: f64, max: f64) Interval {
         return .{
@@ -237,6 +271,11 @@ pub const Interval = struct {
     pub fn set_max(self: Interval, new_max: f64) Interval {
         var new = self;
         new.max = new_max;
+        return new;
+    }
+    pub fn set_min(self: Interval, new_min: f64) Interval {
+        var new = self;
+        new.min = new_min;
         return new;
     }
     pub fn size(self: Interval) f64 {
@@ -308,7 +347,7 @@ pub const Ray = struct {
 pub const Vec3 = struct {
     v: @Vector(3, f64),
 
-    const zero_vec3: Vec3 = .splat(0);
+    const zero: Vec3 = .splat(0);
 
     pub fn init(x_point: f64, y_point: f64, z_point: f64) Vec3 {
         return .{ .v = .{ x_point, y_point, z_point } };
@@ -371,4 +410,32 @@ pub const Vec3 = struct {
     pub fn unitVector(self: Vec3) Vec3 {
         return self.scale(1.0 / self.length());
     }
+    // [0,1)
+    pub fn random(rng: std.Random) Vec3 {
+        return random_range(rng, 0, 1);
+    }
+    pub fn random_range(rng: std.Random, min: f64, max: f64) Vec3 {
+        return init(
+            random_f64_range(rng, min, max),
+            random_f64_range(rng, min, max),
+            random_f64_range(rng, min, max),
+        );
+    }
 };
+
+// [min, max)
+pub fn random_float_range(
+    rng: std.Random,
+    comptime T: type,
+    min: T,
+    max: T,
+) T {
+    return min + (max - min) * rng.float(T);
+}
+pub fn random_f64_range(
+    rng: std.Random,
+    min: f64,
+    max: f64,
+) f64 {
+    return random_float_range(rng, f64, min, max);
+}
