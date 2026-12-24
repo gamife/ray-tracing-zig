@@ -6,18 +6,24 @@ const raytracing = @import("raytracing");
 
 const Color = Vec3;
 
+fn linear_to_gamma(l: f64) f64 {
+    if (l > 0) {
+        return sqrt(l);
+    }
+    return 0;
+}
+
 fn write_color(writer: *std.Io.Writer, unit_color: Color) !void {
     const Color_Dep = 255.999;
-    const r = @as(usize, @floor(unit_color.x() * Color_Dep));
-    const g = @as(usize, @floor(unit_color.y() * Color_Dep));
-    const b = @as(usize, @floor(unit_color.z() * Color_Dep));
 
-    // const Color_Dep = 256;
-    // const range = Interval.init(0, 0.999);
-    // const r = range.clamp(unit_color.x()) * Color_Dep;
-    // const g = range.clamp(unit_color.y()) * Color_Dep;
-    // const b = range.clamp(unit_color.y()) * Color_Dep;
-    try writer.print("{d} {d} {d}\n", .{ r, g, b });
+    var rgb: [3]usize = undefined;
+    inline for (0..3) |index| {
+        const color = unit_color.v[index];
+        const gamma = linear_to_gamma(color);
+        rgb[index] = @floor(gamma * Color_Dep);
+    }
+
+    try writer.print("{d} {d} {d}\n", .{ rgb[0], rgb[1], rgb[2] });
 }
 
 pub fn main(init: std.process.Init) !void {
