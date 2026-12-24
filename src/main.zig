@@ -235,11 +235,16 @@ pub const Camera = struct {
 
         // 将t的最小值设为 0.001, 是因为浮点数不是理想的实数, 计算可能导致计算的光线和物体相交的点与实际相差一点点
         // 可能计算交点刚好在球的外部一点点, 然后新的反射光线又和球相交
-        // 如果最小值是0, 相当于反射光的起点就是和球相交的交点
+        // 如果最小值是0, 相当于反射光的起点就是和球相交的交点, 最终会呈现黑点
         const hit = world.hit(ray, Interval.nature.set_min(0.001));
         if (hit) |hit_record| {
+            // 随机漫反射
+            // const new_direction = random_on_hemisphere(rand, hit_record.normal);
+            // const new_ray = Ray.init(hit_record.p, new_direction);
+
+            // 郎伯反射
             const new_direction = random_on_hemisphere(rand, hit_record.normal);
-            const new_ray = Ray.init(hit_record.p, new_direction);
+            const new_ray : Ray =   Ray.init(hit_record.p,  hit_record.normal.add(new_direction));
             return ray_color(rand, new_ray, world, depth - 1).scale(0.5);
         }
         // [-1,1]
@@ -323,6 +328,7 @@ pub const Sphere = struct {
         var result: HitRecord = undefined;
         result.t = root;
         result.p = hit_point;
+        // 这里归一化了法线
         result.set_face_normal(ray, hit_point.sub(self.center).div_scalar(self.radius));
         return result;
     }
