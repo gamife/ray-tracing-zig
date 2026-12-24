@@ -14,49 +14,6 @@ fn write_color(writer: *std.Io.Writer, unit_color: Color) !void {
     try writer.print("{d} {d} {d}\n", .{ r, g, b });
 }
 
-fn render(writer: *std.Io.Writer, w: usize, h: usize) !void {
-    const camera_center = Point.init(0, 0, 0);
-
-    const viewport_u = Vec3.init(Viewport_Width, 0, 0);
-    const viewport_v = Vec3.init(0, -Viewport_Height, 0);
-
-    const pixel_delta_u = viewport_u.div_scalar(image_width);
-    const pixel_delta_v = viewport_v.div_scalar(image_height);
-
-    const viewport_upper_left = camera_center.sub(Vec3.init(0, 0, focal_length)).sub(viewport_u.div_scalar(2)).sub(viewport_v.div_scalar(2));
-    const pixel00_loc = viewport_upper_left.sub(pixel_delta_u.div_scalar(2))
-        .sub(pixel_delta_v.div_scalar(2));
-
-    std.debug.print("\n>>> image_w: {any} \n", .{image_width});
-    std.debug.print("\n>>> image_h: {any} \n", .{image_height});
-    std.debug.print("\n>>> viewport_w: {any} \n", .{Viewport_Width});
-    std.debug.print("\n>>> viewport_h: {any} \n", .{Viewport_Height});
-    std.debug.print("\n>>> pixel_delta_u: {any} \n", .{pixel_delta_u});
-    std.debug.print("\n>>> pixel_delta_v: {any} \n", .{pixel_delta_v});
-
-    try writer.print("P3\n{d} {d}\n255\n", .{ w, h });
-    for (0..h) |j| {
-        std.debug.print("\rscanlines . remain: {d} ", .{h - j});
-        for (0..w) |i| {
-            const pixel_center = pixel00_loc
-                .add(pixel_delta_u.scale(i))
-                .add(pixel_delta_v.scale(j));
-            const ray_direction = pixel_center.sub(camera_center);
-            const r: Ray = .init(camera_center, ray_direction);
-            const color = ray_color(r, &current_world);
-            try write_color(writer, color);
-        }
-    }
-    std.debug.print("\rDone.           ", .{});
-}
-
-const Aspect_Ratia = 16.0 / 9.0;
-const image_width: usize = 400;
-const image_height: usize = @max(1, @as(usize, @floor(@as(f64, image_width) / Aspect_Ratia)));
-const Viewport_Height: f64 = 2.0;
-const Viewport_Width: f64 = Viewport_Height * (@as(f64, @floatFromInt(image_width)) / @as(f64, @floatFromInt(image_height)));
-const focal_length = 1.0;
-
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const file = try std.Io.Dir.cwd().createFile(
@@ -65,12 +22,20 @@ pub fn main(init: std.process.Init) !void {
         .{},
     );
     defer file.close(io);
+    var file_buffer: [4096]u8 = undefined;
+    var file_writer = file.writer(io, &file_buffer);
 
-    var buffer: [4096]u8 = undefined;
-    var file_writer = file.writer(io, &buffer);
+    const WorldMaxObj = 10;
+    var world_buffer: [WorldMaxObj]HitAble = undefined;
+    var current_world: World = .{
+        .objs = .initBuffer(&world_buffer),
+    };
+    try init_world(&current_world);
 
-    try init_world();
-    try render(&file_writer.interface, image_width, image_height);
+    var current_camera = Camera{ .image_width = 1080 };
+    current_camera.init();
+    try current_camera.render(&file_writer.interface, &current_world);
+
     try file_writer.flush();
 }
 
@@ -97,15 +62,7 @@ pub const FaceDir = enum {
     Back,
 };
 
-pub const WorldMaxObj = 10;
-pub var world_buffer: [WorldMaxObj]HitAble = undefined;
-pub var current_world: World = .{
-    .objs = .initBuffer(&world_buffer),
-};
-fn init_world() !void {
-    // var w = World{
-    //     .objs = std.ArrayList(HitAble).initBuffer(&world_buffer),
-    // };
+fn init_world(current_world: *World) !void {
     try current_world.objs.appendBounded(.{ .sphere = .init(Point.init(0, 0, -1), 0.5) });
     try current_world.objs.appendBounded(.{ .sphere = .init(Point.init(0, -100.5, -1), 100) });
     return;
@@ -114,7 +71,7 @@ fn init_world() !void {
 pub const World = struct {
     objs: std.ArrayList(HitAble),
 
-    fn hit(self: *World, ray: Ray, t_range:Interval) ?HitRecord {
+    fn hit(self: *const World, ray: Ray, t_range: Interval) ?HitRecord {
         var more_min_t = t_range.max;
         var min_hit_record: ?HitRecord = null;
         // 找相交的最小距离, 慢慢限制obj.hit的max_t
@@ -140,22 +97,85 @@ pub const HitAble = union(enum) {
     }
 };
 
+pub const Camera = struct {
+    image_width: usize = 400,
+    aspect_ratio: f64 = 16.0 / 9.0,
+    Viewport_Height: f64 = 2.0,
+    focal_length: f64 = 1.0,
+    camera_center: Point = Point.init(0, 0, 0),
+
+    image_height: usize = undefined,
+    Viewport_Width: f64 = undefined,
+    viewport_u: Vec3 = undefined,
+    viewport_v: Vec3 = undefined,
+    pixel_delta_u: Vec3 = undefined,
+    pixel_delta_v: Vec3 = undefined,
+
+    viewport_upper_left: Point = undefined,
+    pixel00_loc: Point = undefined,
+
+    fn init(self: *Camera) void {
+        self.image_height = @max(1, @as(usize, @floor(@as(f64, @floatFromInt(self.image_width)) / self.aspect_ratio)));
+        self.Viewport_Width = self.Viewport_Height * (@as(f64, @floatFromInt(self.image_width)) / @as(f64, @floatFromInt(self.image_height)));
+
+        self.viewport_u = Vec3.init(self.Viewport_Width, 0, 0);
+        self.viewport_v = Vec3.init(0, -self.Viewport_Height, 0);
+
+        self.pixel_delta_u = self.viewport_u.div_scalar(self.image_width);
+        self.pixel_delta_v = self.viewport_v.div_scalar(self.image_height);
+
+        self.viewport_upper_left = self.camera_center.sub(Vec3.init(0, 0, self.focal_length)).sub(self.viewport_u.div_scalar(2)).sub(self.viewport_v.div_scalar(2));
+        self.pixel00_loc = self.viewport_upper_left.sub(self.pixel_delta_u.div_scalar(2))
+            .sub(self.pixel_delta_v.div_scalar(2));
+    }
+
+    fn render(self: *const Camera, writer: *std.Io.Writer, world: *const World) !void {
+        const w = self.image_width;
+        const h = self.image_height;
+        const camera_center = self.camera_center;
+        const pixel_delta_u = self.pixel_delta_u;
+        const pixel_delta_v = self.pixel_delta_v;
+        const pixel00_loc = self.pixel00_loc;
+
+        std.debug.print("\n>>> image_w: {any} \n", .{self.image_width});
+        std.debug.print("\n>>> image_h: {any} \n", .{self.image_height});
+        std.debug.print("\n>>> viewport_w: {any} \n", .{self.Viewport_Width});
+        std.debug.print("\n>>> viewport_h: {any} \n", .{self.Viewport_Height});
+        std.debug.print("\n>>> pixel_delta_u: {any} \n", .{self.pixel_delta_u});
+        std.debug.print("\n>>> pixel_delta_v: {any} \n", .{self.pixel_delta_v});
+
+        try writer.print("P3\n{d} {d}\n255\n", .{ w, h });
+        for (0..h) |j| {
+            std.debug.print("\rscanlines . remain: {d} ", .{h - j});
+            for (0..w) |i| {
+                const pixel_center = pixel00_loc
+                    .add(pixel_delta_u.scale(i))
+                    .add(pixel_delta_v.scale(j));
+                const ray_direction = pixel_center.sub(camera_center);
+                const r: Ray = .init(camera_center, ray_direction);
+                const color = ray_color(r, world);
+                try write_color(writer, color);
+            }
+        }
+        std.debug.print("\rDone.           ", .{});
+    }
+};
 pub const Interval = struct {
     min: f64,
     max: f64,
 
     const empty = Interval.init(std.math.floatMax(f64), std.math.floatMin(f64));
-    const universe= Interval.init(std.math.floatMin(f64), std.math.floatMax(f64));
+    const universe = Interval.init(std.math.floatMin(f64), std.math.floatMax(f64));
 
-    const plus = Interval.init(0,std.math.floatMax(f64));
-    
+    const plus = Interval.init(0, std.math.floatMax(f64));
+
     pub fn init(min: f64, max: f64) Interval {
         return .{
             .max = max,
             .min = min,
         };
     }
-    pub fn set_max(self: Interval, new_max:f64) Interval{
+    pub fn set_max(self: Interval, new_max: f64) Interval {
         var new = self;
         new.max = new_max;
         return new;
@@ -176,7 +196,7 @@ pub const Sphere = struct {
     fn init(center: Point, radius: f64) Sphere {
         return .{ .center = center, .radius = @max(0, radius) };
     }
-    fn hit(self: Sphere, ray: Ray, t_range:Interval) ?HitRecord {
+    fn hit(self: Sphere, ray: Ray, t_range: Interval) ?HitRecord {
         const oc = self.center.sub(ray.origin);
         const a = ray.direction.dot_self();
         const h = oc.dot(ray.direction);
@@ -205,7 +225,7 @@ pub const Sphere = struct {
     }
 };
 
-fn ray_color(ray: Ray, world: *World) Color {
+fn ray_color(ray: Ray, world: *const World) Color {
     const hit = world.hit(ray, Interval.plus);
     if (hit) |hit_record| {
         return hit_record.normal.add(Vec3.splat(1.0)).scale(0.5);
