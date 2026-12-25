@@ -70,15 +70,55 @@ pub const ScatterRecord = struct {
 };
 
 pub const MaterialDyn = union(enum) {
+    const Self = @This();
     lambertion: Lambertion,
+    metal: Metal,
 
-    pub fn scatter(self: *const MaterialDyn, ray_in: Ray, hit_record: HitRecord) ScatterRecord {
+    pub fn init(impl: anytype) Self {
+        return init_enum_by_type(Self, impl);
+    }
+
+    pub fn scatter(self: *const MaterialDyn, ray_in: Ray, hit_record: HitRecord) ?ScatterRecord {
         switch (self.*) {
             // 这里的inline else 有点意思
             inline else => |impl| {
                 return impl.scatter(ray_in, hit_record);
             },
         }
+    }
+};
+
+/// 初始化 enum
+///
+/// pub fn init(impl: anytype) Self {
+///     return init_enum_by_type(Self, impl);
+/// }
+pub fn init_enum_by_type(ET: type, impl: anytype) ET {
+    const T = @TypeOf(impl);
+
+    const union_info = @typeInfo(ET).@"union";
+    inline for (union_info.field_types, 0..) |field_type, i| {
+        if (field_type == T) {
+            return @unionInit(ET, union_info.field_names[i], impl);
+        }
+    }
+    @compileError(@typeName(ET) ++ "enum init: unsupported type " ++ @typeName(T));
+}
+
+pub const Metal = struct {
+    albedo: Color,
+    pub fn init(x: f64, y: f64, z: f64) Metal {
+        return .{
+            .albedo = Color.init(x, y, z),
+        };
+    }
+    pub fn scatter(self: *const Metal, ray_in: Ray, hit_record: HitRecord) ?ScatterRecord {
+        const reflect_dir = ray_in.direction.reflect(hit_record.normal);
+        const new_ray: Ray = Ray.init(hit_record.p, reflect_dir);
+        return ScatterRecord{
+            .ray = new_ray,
+            .attenuation = self.albedo,
+        };
     }
 };
 
@@ -91,18 +131,19 @@ pub const Lambertion = struct {
             .rand = rand,
         };
     }
-    pub fn scatter(self: *const Lambertion, _: Ray, hit_record: HitRecord) ScatterRecord {
+    pub fn scatter(self: *const Lambertion, _: Ray, hit_record: HitRecord) ?ScatterRecord {
         const new_direction = Vec3.random_unit_square(self.rand);
         var reflection_direction = hit_record.normal.add(new_direction);
         // 舍弃太接近于0的
         if (Vec3.near_zero(reflection_direction)) {
-           reflection_direction = hit_record.normal;
+            reflection_direction = hit_record.normal;
         }
         const new_ray: Ray = Ray.init(hit_record.p, reflection_direction);
         return ScatterRecord{
             .ray = new_ray,
             .attenuation = self.albedo,
-        };    }
+        };
+    }
 };
 
 pub const HitRecord = struct {
@@ -130,17 +171,20 @@ pub const FaceDir = enum {
 };
 
 fn init_world(current_world: *World, rand: std.Random) !void {
-    const lambertion_reflection = Lambertion.init(1.0, 0, 0, rand);
-    const m: MaterialDyn = .{ .lambertion = lambertion_reflection };
-    const sphere1 = Sphere.init(
-        Point.init(0, 0, -1),
-        0.5,
-        m,
-    );
-    const sphere2 = Sphere.init(Point.init(0, -100.5, -1), 100, MaterialDyn{ .lambertion = Lambertion.init(0, 0, 0.1, rand) });
+    const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
+    const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
+    const material_left = MaterialDyn.init(Metal.init(0.8, 0.8, 0.8));
+    const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2));
 
-    try current_world.objs.appendBounded(.{ .sphere = sphere1 });
-    try current_world.objs.appendBounded(.{ .sphere = sphere2 });
+    const point_ground = Point.init(0, -100.5, -1.0);
+    const point_center = Point.init(0, 0, -1.2);
+    const point_left = Point.init(-1, 0, -1);
+    const point_right = Point.init(1, 0, -1);
+
+    try current_world.objs.appendBounded(.init(Sphere.init(point_ground, 100, material_ground)));
+    try current_world.objs.appendBounded(.init(Sphere.init(point_center, 0.5, material_center)));
+    try current_world.objs.appendBounded(.init(Sphere.init(point_left, 0.5, material_left)));
+    try current_world.objs.appendBounded(.init(Sphere.init(point_right, 0.5, material_right)));
     return;
 }
 
@@ -162,14 +206,58 @@ pub const World = struct {
 };
 
 pub const HitAble = union(enum) {
+    const Self = @This();
     sphere: Sphere,
 
+    fn init(impl: anytype) Self {
+        return init_enum_by_type(Self, impl);
+    }
     fn hit(self: HitAble, ray: Ray, t_range: Interval) ?HitRecord {
         switch (self) {
             .sphere => |s| {
                 return s.hit(ray, t_range);
             },
         }
+    }
+};
+
+pub const Sphere = struct {
+    center: Point,
+    radius: f64,
+    material: MaterialDyn,
+
+    fn init(center: Point, radius: f64, material: MaterialDyn) Sphere {
+        return .{ .center = center, .radius = @max(0, radius), .material = material };
+    }
+    fn hit(self: Sphere, ray: Ray, t_range: Interval) ?HitRecord {
+        const oc = self.center.sub(ray.origin);
+        const a = ray.direction.dot_self();
+        const h = oc.dot(ray.direction);
+        const c = oc.dot_self() - self.radius * self.radius;
+
+        const discriminant = h * h - a * c;
+        if (discriminant < 0) {
+            return null;
+        }
+        const sqrtd = sqrt(discriminant);
+
+        var root = (h - sqrtd) / a;
+        if (!t_range.surround(root)) {
+            root = (h + sqrtd) / a;
+            if (!t_range.surround(root)) {
+                return null;
+            }
+        }
+
+        const hit_point = ray.at(root);
+        var result: HitRecord = undefined;
+        result.t = root;
+        result.p = hit_point;
+        // 这里归一化了法线
+        result.set_face_normal(ray, hit_point.sub(self.center).div_scalar(self.radius));
+
+        result.material = self.material;
+        return result;
     }
 };
 
@@ -278,10 +366,12 @@ pub const Camera = struct {
             // 郎伯反射
             // const new_direction = Vec3.random_on_hemisphere(rand, hit_record.normal);
             // const new_ray: Ray = Ray.init(hit_record.p, hit_record.normal.add(new_direction));
-            const mater_record: ScatterRecord = hit_record.material.scatter(ray, hit_record);
-            const new_ray = mater_record.ray;
-            const a = mater_record.attenuation; // 颜色衰减
-            return ray_color(rand, new_ray, world, depth - 1).hadamard_product(a);
+            if (hit_record.material.scatter(ray, hit_record)) |mater_record| {
+                const new_ray = mater_record.ray;
+                const a = mater_record.attenuation; // 颜色衰减
+                return ray_color(rand, new_ray, world, depth - 1).hadamard_product(a);
+            }
+            return Color.zero;
         }
         // [-1,1]
         const unit_dir = ray.direction.unitVector();
@@ -334,46 +424,6 @@ pub const Interval = struct {
         return x;
     }
 };
-pub const Sphere = struct {
-    center: Point,
-    radius: f64,
-    material: MaterialDyn,
-
-    fn init(center: Point, radius: f64, material: MaterialDyn) Sphere {
-        return .{ .center = center, .radius = @max(0, radius), .material = material };
-    }
-    fn hit(self: Sphere, ray: Ray, t_range: Interval) ?HitRecord {
-        const oc = self.center.sub(ray.origin);
-        const a = ray.direction.dot_self();
-        const h = oc.dot(ray.direction);
-        const c = oc.dot_self() - self.radius * self.radius;
-
-        const discriminant = h * h - a * c;
-        if (discriminant < 0) {
-            return null;
-        }
-        const sqrtd = sqrt(discriminant);
-
-        var root = (h - sqrtd) / a;
-        if (!t_range.surround(root)) {
-            root = (h + sqrtd) / a;
-            if (!t_range.surround(root)) {
-                return null;
-            }
-        }
-
-        const hit_point = ray.at(root);
-        var result: HitRecord = undefined;
-        result.t = root;
-        result.p = hit_point;
-        // 这里归一化了法线
-        result.set_face_normal(ray, hit_point.sub(self.center).div_scalar(self.radius));
-
-        result.material = self.material;
-        return result;
-    }
-};
-
 const Point = Vec3;
 pub const Ray = struct {
     origin: Point,
@@ -499,6 +549,12 @@ pub const Vec3 = struct {
         } else {
             return r.scale(-1);
         }
+    }
+
+    fn reflect(v: Vec3, normal: Vec3) Vec3 {
+        const b_len = Vec3.dot(v, normal);
+        const b = normal.scale(-2 * b_len);
+        return v.add(b);
     }
 };
 
