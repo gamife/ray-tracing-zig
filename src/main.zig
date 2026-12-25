@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const sqrt = std.math.sqrt;
+const math = std.math;
 
 const raytracing = @import("raytracing");
 
@@ -51,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     var current_world: World = .{
         .objs = .initBuffer(&world_buffer),
     };
-    try init_world(&current_world);
+    try init_world(&current_world, rand);
 
     var current_camera = Camera{
         // .image_width = 400,
@@ -63,11 +64,53 @@ pub fn main(init: std.process.Init) !void {
     try file_writer.flush();
 }
 
+pub const ScatterRecord = struct {
+    ray: Ray, // 反射光线
+    attenuation: Color, // 颜色衰减
+};
+
+pub const MaterialDyn = union(enum) {
+    lambertion: Lambertion,
+
+    pub fn scatter(self: *const MaterialDyn, ray_in: Ray, hit_record: HitRecord) ScatterRecord {
+        switch (self.*) {
+            // 这里的inline else 有点意思
+            inline else => |impl| {
+                return impl.scatter(ray_in, hit_record);
+            },
+        }
+    }
+};
+
+pub const Lambertion = struct {
+    albedo: Color,
+    rand: std.Random,
+    pub fn init(x: f64, y: f64, z: f64, rand: std.Random) Lambertion {
+        return .{
+            .albedo = Color.init(x, y, z),
+            .rand = rand,
+        };
+    }
+    pub fn scatter(self: *const Lambertion, _: Ray, hit_record: HitRecord) ScatterRecord {
+        const new_direction = Vec3.random_unit_square(self.rand);
+        var reflection_direction = hit_record.normal.add(new_direction);
+        // 舍弃太接近于0的
+        if (Vec3.near_zero(reflection_direction)) {
+           reflection_direction = hit_record.normal;
+        }
+        const new_ray: Ray = Ray.init(hit_record.p, reflection_direction);
+        return ScatterRecord{
+            .ray = new_ray,
+            .attenuation = self.albedo,
+        };    }
+};
+
 pub const HitRecord = struct {
     t: f64,
     p: Point,
     normal: Vec3,
     front_face: FaceDir,
+    material: MaterialDyn,
 
     pub fn set_face_normal(self: *HitRecord, ray: Ray, outward_normal: Vec3) void {
         const front_face = ray.direction.dot(outward_normal) < 0;
@@ -86,9 +129,18 @@ pub const FaceDir = enum {
     Back,
 };
 
-fn init_world(current_world: *World) !void {
-    try current_world.objs.appendBounded(.{ .sphere = .init(Point.init(0, 0, -1), 0.5) });
-    try current_world.objs.appendBounded(.{ .sphere = .init(Point.init(0, -100.5, -1), 100) });
+fn init_world(current_world: *World, rand: std.Random) !void {
+    const lambertion_reflection = Lambertion.init(1.0, 0, 0, rand);
+    const m: MaterialDyn = .{ .lambertion = lambertion_reflection };
+    const sphere1 = Sphere.init(
+        Point.init(0, 0, -1),
+        0.5,
+        m,
+    );
+    const sphere2 = Sphere.init(Point.init(0, -100.5, -1), 100, MaterialDyn{ .lambertion = Lambertion.init(0, 0, 0.1, rand) });
+
+    try current_world.objs.appendBounded(.{ .sphere = sphere1 });
+    try current_world.objs.appendBounded(.{ .sphere = sphere2 });
     return;
 }
 
@@ -209,31 +261,6 @@ pub const Camera = struct {
         return Vec3.init(rand.float(f64) - 0.5, rand.float(f64) - 0.5, 0);
     }
 
-    // 返回单位球内的随机向量
-    fn random_unit_square(rand: std.Random) Vec3 {
-        var lensq: f64 = 0;
-        var square_vec3: Vec3 = undefined;
-        while (true) {
-            const cube_vec3 = Vec3.random_range(rand, -1, 1);
-            lensq = cube_vec3.dot_self();
-            // 很小的浮点数平方可能会等于0, 导致归一化为无穷大, f64时需要大于 e-160
-            if (lensq <= 1 and lensq > 1.0e-160) {
-                square_vec3 = cube_vec3;
-                break;
-            }
-        }
-
-        const len = sqrt(lensq);
-        return square_vec3.scale(len);
-    }
-    fn random_on_hemisphere(rand: std.Random, normal: Vec3) Vec3 {
-        const r = random_unit_square(rand);
-        if (normal.dot(r) > 0) {
-            return r;
-        } else {
-            return r.scale(-1);
-        }
-    }
     fn ray_color(rand: std.Random, ray: Ray, world: *const World, depth: usize) Color {
         if (depth <= 0) {
             return Color.zero;
@@ -249,9 +276,12 @@ pub const Camera = struct {
             // const new_ray = Ray.init(hit_record.p, new_direction);
 
             // 郎伯反射
-            const new_direction = random_on_hemisphere(rand, hit_record.normal);
-            const new_ray: Ray = Ray.init(hit_record.p, hit_record.normal.add(new_direction));
-            return ray_color(rand, new_ray, world, depth - 1).scale(0.5);
+            // const new_direction = Vec3.random_on_hemisphere(rand, hit_record.normal);
+            // const new_ray: Ray = Ray.init(hit_record.p, hit_record.normal.add(new_direction));
+            const mater_record: ScatterRecord = hit_record.material.scatter(ray, hit_record);
+            const new_ray = mater_record.ray;
+            const a = mater_record.attenuation; // 颜色衰减
+            return ray_color(rand, new_ray, world, depth - 1).hadamard_product(a);
         }
         // [-1,1]
         const unit_dir = ray.direction.unitVector();
@@ -307,8 +337,10 @@ pub const Interval = struct {
 pub const Sphere = struct {
     center: Point,
     radius: f64,
-    fn init(center: Point, radius: f64) Sphere {
-        return .{ .center = center, .radius = @max(0, radius) };
+    material: MaterialDyn,
+
+    fn init(center: Point, radius: f64, material: MaterialDyn) Sphere {
+        return .{ .center = center, .radius = @max(0, radius), .material = material };
     }
     fn hit(self: Sphere, ray: Ray, t_range: Interval) ?HitRecord {
         const oc = self.center.sub(ray.origin);
@@ -336,6 +368,8 @@ pub const Sphere = struct {
         result.p = hit_point;
         // 这里归一化了法线
         result.set_face_normal(ray, hit_point.sub(self.center).div_scalar(self.radius));
+
+        result.material = self.material;
         return result;
     }
 };
@@ -400,6 +434,9 @@ pub const Vec3 = struct {
         };
         return .{ .v = self.v * @as(@Vector(3, f64), @splat(1.0 / tf)) };
     }
+    pub fn hadamard_product(self: Vec3, other: Vec3) Vec3 {
+        return .{ .v = self.v * other.v };
+    }
     pub fn dot(self: Vec3, other: Vec3) f64 {
         const prod = self.v * other.v;
         return @reduce(.Add, prod);
@@ -422,6 +459,11 @@ pub const Vec3 = struct {
     pub fn unitVector(self: Vec3) Vec3 {
         return self.scale(1.0 / self.length());
     }
+    pub fn near_zero(self: Vec3) bool {
+        const s = 1e-8;
+        const r = @abs(self.v[0]) < s and @abs(self.v[1]) < s and @abs(self.v[2]) < s;
+        return r;
+    }
     // [0,1)
     pub fn random(rng: std.Random) Vec3 {
         return random_range(rng, 0, 1);
@@ -432,6 +474,31 @@ pub const Vec3 = struct {
             random_f64_range(rng, min, max),
             random_f64_range(rng, min, max),
         );
+    }
+    // 返回单位球内的随机向量
+    fn random_unit_square(rand: std.Random) Vec3 {
+        var lensq: f64 = 0;
+        var square_vec3: Vec3 = undefined;
+        while (true) {
+            const cube_vec3 = Vec3.random_range(rand, -1, 1);
+            lensq = cube_vec3.dot_self();
+            // 很小的浮点数平方可能会等于0, 导致归一化为无穷大, f64时需要大于 e-160
+            if (lensq <= 1 and lensq > 1.0e-160) {
+                square_vec3 = cube_vec3;
+                break;
+            }
+        }
+
+        const len = sqrt(lensq);
+        return square_vec3.scale(len);
+    }
+    fn random_on_hemisphere(rand: std.Random, normal: Vec3) Vec3 {
+        const r = random_unit_square(rand);
+        if (normal.dot(r) > 0) {
+            return r;
+        } else {
+            return r.scale(-1);
+        }
     }
 };
 
