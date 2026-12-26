@@ -73,6 +73,7 @@ pub const MaterialDyn = union(enum) {
     const Self = @This();
     lambertion: Lambertion,
     metal: Metal,
+    dielectric: Dielectric,
 
     pub fn init(impl: anytype) Self {
         return init_enum_by_type(Self, impl);
@@ -129,6 +130,39 @@ pub fn init_enum_by_type(ET: type, impl: anytype) ET {
     }
     @compileError(@typeName(ET) ++ "enum init: unsupported type " ++ @typeName(T));
 }
+
+// 介电材料, 折射
+pub const Dielectric = struct {
+    const Self = @This();
+    refraction_index: f64, // 折射率
+
+    pub fn init(refraction_index: f64) Self {
+        return .{
+            .refraction_index = refraction_index,
+        };
+    }
+    pub fn scatter(self: *const Self, ray_in: Ray, hit_record: HitRecord) ?ScatterRecord {
+        const attenuation = Color.init(1, 1, 1);
+
+        const ri = switch (hit_record.front_face) {
+            .Front => 1.0 / self.refraction_index,
+            .Back => self.refraction_index,
+        };
+
+        const unit_in = ray_in.direction.unit_vector();
+        const unit_normal = hit_record.normal.unit_vector();
+        const new_direction = unit_in.refract(unit_normal, ri);
+        // std.debug.print(
+        //     "front_face: {}, ri: {}, normal: {}, direction: {}\n",
+        //     .{ hit_record.front_face, ri, unit_normal, new_direction },
+        // );
+        const new_ray: Ray = Ray.init(hit_record.p, new_direction);
+        return ScatterRecord{
+            .ray = new_ray,
+            .attenuation = attenuation,
+        };
+    }
+};
 
 pub const Metal = struct {
     albedo: Color,
@@ -192,7 +226,7 @@ pub const HitRecord = struct {
             self.normal = outward_normal;
             self.front_face = .Front;
         } else {
-            self.normal = outward_normal;
+            self.normal = outward_normal.scale(-1.0);
             self.front_face = .Back;
         }
     }
@@ -206,7 +240,7 @@ pub const FaceDir = enum {
 fn init_world(current_world: *World, rand: std.Random) !void {
     const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
     const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    const material_left = MaterialDyn.init(Metal.init(0.8, 0.8, 0.8, UnitF64.init_unwrap(0.3), rand));
+    const material_left = MaterialDyn.init(Dielectric.init(1.50));
     const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
 
     const point_ground = Point.init(0, -100.5, -1.0);
@@ -384,6 +418,7 @@ pub const Camera = struct {
 
     fn ray_color(rand: std.Random, ray: Ray, world: *const World, depth: usize) Color {
         if (depth <= 0) {
+            // std.debug.print("耗尽了光线次数, 黑色", .{});
             return Color.zero;
         }
 
@@ -584,10 +619,19 @@ pub const Vec3 = struct {
         }
     }
 
+    // 反射
     fn reflect(v: Vec3, normal: Vec3) Vec3 {
         const b_len = Vec3.dot(v, normal);
         const b = normal.scale(-2 * b_len);
         return v.add(b);
+    }
+
+    // 折射
+    fn refract(uv: Vec3, normal: Vec3, etai_over_etai: f64) Vec3 {
+        const cos_theta = @min(normal.dot(uv.scale(-1)), 1.0);
+        const r_out_perp = normal.scale(cos_theta).add(uv).scale(etai_over_etai);
+        const r_out_parallel = normal.scale(-1 * sqrt(@abs(1.0 - r_out_perp.dot_self())));
+        return r_out_perp.add(r_out_parallel);
     }
 };
 
