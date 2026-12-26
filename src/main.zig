@@ -55,8 +55,10 @@ pub fn main(init: std.process.Init) !void {
     try init_world(&current_world, rand);
 
     var current_camera = Camera{
-        // .image_width = 400,
-        // .samples_pre_pixel = 10
+        .lookfrom = .init(-2,2,1),
+        .lookat = .init(0,0,-1),
+        .vup = .init(0,1,0),
+        .vfov = 20, 
     };
     current_camera.init();
     try current_camera.render(&file_writer.interface, rand, &current_world);
@@ -252,24 +254,18 @@ pub const FaceDir = enum {
 };
 
 fn init_world(current_world: *World, rand: std.Random) !void {
-    // const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
-    // const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    // const material_left = MaterialDyn.init(Dielectric.init(1.5, rand));
-    // const material_bubble = MaterialDyn.init(Dielectric.init(1.0 / 1.5, rand));
-    // const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
-
-    // try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -100.5, -1.0), 100, material_ground)));
-    // try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 0, -1.2), 0.5, material_center)));
-    // try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.5, material_left)));
-    // try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.4, material_bubble)));
-    // try current_world.objs.appendBounded(.init(Sphere.init(.init(1, 0, -1), 0.5, material_right)));
-
-    const R: f64 = math.tan(math.pi / 4.0);
     const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
     const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
+    const material_left = MaterialDyn.init(Dielectric.init(1.5, rand));
+    const material_bubble = MaterialDyn.init(Dielectric.init(1.0 / 1.5, rand));
+    const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
 
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(-R, 0, -1.0), R, material_ground)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(R, 0, -1.0), R, material_center)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -100.5, -1.0), 100, material_ground)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 0, -1.2), 0.5, material_center)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.5, material_left)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.4, material_bubble)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(1, 0, -1), 0.5, material_right)));
+
     return;
 }
 
@@ -349,15 +345,19 @@ pub const Sphere = struct {
 pub const Camera = struct {
     image_width: usize = 400,
     aspect_ratio: f64 = 16.0 / 9.0,
-    Viewport_Height: f64 = 2.0,
+    viewport_height: f64 = 2.0,
     focal_length: f64 = 1.0,
     camera_center: Point = Point.init(0, 0, 0),
     samples_pre_pixel: usize = 10, // 抗锯齿, 随机位置的次数, 颜色取平均
     max_depth: usize = 10, // 计算漫反射颜色的最大深度, 防止爆栈
     vfov: f64 = 90,
+    lookfrom: Vec3 =.init(0,0,0),
+    lookat: Vec3 = .init(0,0,-1),
+    vup: Vec3 = .init(0,1,0),
+    
 
     image_height: usize = undefined,
-    Viewport_Width: f64 = undefined,
+    viewport_width: f64 = undefined,
     viewport_u: Vec3 = undefined,
     viewport_v: Vec3 = undefined,
     pixel_delta_u: Vec3 = undefined,
@@ -367,21 +367,37 @@ pub const Camera = struct {
     pixel00_loc: Point = undefined,
     samples_pre_pixel_scale: f64 = undefined,
 
+    u: Vec3 = undefined,
+    v: Vec3 = undefined,
+    w: Vec3 = undefined,
+    
     fn init(self: *Camera) void {
+        self.camera_center = self.lookfrom;
+        self.focal_length = self.lookfrom.sub(self.lookat).length();
+        
         self.image_height = @max(1, @as(usize, @floor(@as(f64, @floatFromInt(self.image_width)) / self.aspect_ratio)));
 
         const theta: f64 = math.pi * self.vfov / 180;
         const h = math.tan(theta / 2);
-        self.Viewport_Height = h * self.focal_length * 2;
-        self.Viewport_Width = self.Viewport_Height * (@as(f64, @floatFromInt(self.image_width)) / @as(f64, @floatFromInt(self.image_height)));
+        self.viewport_height = h * self.focal_length * 2;
+        self.viewport_width = self.viewport_height * (@as(f64, @floatFromInt(self.image_width)) / @as(f64, @floatFromInt(self.image_height)));
 
-        self.viewport_u = Vec3.init(self.Viewport_Width, 0, 0);
-        self.viewport_v = Vec3.init(0, -self.Viewport_Height, 0);
+        self.w = self.lookfrom.sub(self.lookat).unit_vector();
+        self.u = self.vup.cross(self.w).unit_vector();
+        self.v = self.w.cross(self.u);
+
+        self.viewport_u = self.u.scale(self.viewport_width);
+        self.viewport_v = self.v.scale(-1 * self.viewport_height);
+        
 
         self.pixel_delta_u = self.viewport_u.div_scalar(self.image_width);
         self.pixel_delta_v = self.viewport_v.div_scalar(self.image_height);
 
-        self.viewport_upper_left = self.camera_center.sub(Vec3.init(0, 0, self.focal_length)).sub(self.viewport_u.div_scalar(2)).sub(self.viewport_v.div_scalar(2));
+        self.viewport_upper_left = self.camera_center
+            .sub(self.w.scale(self.focal_length))
+            .sub(self.viewport_u.div_scalar(2))
+            .sub(self.viewport_v.div_scalar(2));
+        
         self.pixel00_loc = self.viewport_upper_left.add(self.pixel_delta_u.div_scalar(2))
             .add(self.pixel_delta_v.div_scalar(2));
 
@@ -389,8 +405,8 @@ pub const Camera = struct {
 
         std.debug.print("\n>>> image_w: {any} \n", .{self.image_width});
         std.debug.print("\n>>> image_h: {any} \n", .{self.image_height});
-        std.debug.print("\n>>> viewport_w: {any} \n", .{self.Viewport_Width});
-        std.debug.print("\n>>> viewport_h: {any} \n", .{self.Viewport_Height});
+        std.debug.print("\n>>> viewport_w: {any} \n", .{self.viewport_width});
+        std.debug.print("\n>>> viewport_h: {any} \n", .{self.viewport_height});
         std.debug.print("\n>>> pixel_delta_u: {any} \n", .{self.pixel_delta_u});
         std.debug.print("\n>>> pixel_delta_v: {any} \n", .{self.pixel_delta_v});
         std.debug.print("\n>>> sample: {any} \n", .{self.samples_pre_pixel});
