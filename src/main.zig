@@ -135,10 +135,12 @@ pub fn init_enum_by_type(ET: type, impl: anytype) ET {
 pub const Dielectric = struct {
     const Self = @This();
     refraction_index: f64, // 折射率
+    rand: std.Random,
 
-    pub fn init(refraction_index: f64) Self {
+    pub fn init(refraction_index: f64, rand:std.Random) Self {
         return .{
             .refraction_index = refraction_index,
+            .rand = rand,
         };
     }
     pub fn scatter(self: *const Self, ray_in: Ray, hit_record: HitRecord) ?ScatterRecord {
@@ -151,15 +153,14 @@ pub const Dielectric = struct {
 
         const unit_in = ray_in.direction.unit_vector();
         const cos_theta = @min(hit_record.normal.dot(unit_in.scale(-1)), 1);
-        const sin_theta = sqrt(1 - cos_theta*cos_theta);
+        const sin_theta = sqrt(1 - cos_theta * cos_theta);
 
-        const cannot_refract = ri*sin_theta > 1.0;
-        const new_direction = if(cannot_refract)
+        const cannot_refract = ri * sin_theta > 1.0;
+        const new_direction = if (cannot_refract or reflectance(cos_theta, ri)>random_f64_range(self.rand,0,1))  
             unit_in.reflect(hit_record.normal)
         else
             unit_in.refract(hit_record.normal, ri);
-        
-            
+
         // std.debug.print(
         //     "front_face: {}, ri: {}, normal: {}, direction: {}\n",
         //     .{ hit_record.front_face, ri, unit_normal, new_direction },
@@ -169,6 +170,11 @@ pub const Dielectric = struct {
             .ray = new_ray,
             .attenuation = attenuation,
         };
+    }
+    pub fn reflectance(cosine: f64, refraction_index: f64) f64{
+        const r0 = (1-refraction_index)/(1.0+refraction_index);
+        const r2 = r0*r0;
+        return r2*(1-r2)*math.pow(f64, 1.0-cosine, 5);
     }
 };
 
@@ -248,18 +254,15 @@ pub const FaceDir = enum {
 fn init_world(current_world: *World, rand: std.Random) !void {
     const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
     const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    const material_left = MaterialDyn.init(Dielectric.init(1.0 / 1.33));
+    const material_left = MaterialDyn.init(Dielectric.init(1.5, rand));
+    const material_bubble = MaterialDyn.init(Dielectric.init(1.0/1.5, rand));
     const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
 
-    const point_ground = Point.init(0, -100.5, -1.0);
-    const point_center = Point.init(0, 0, -1.2);
-    const point_left = Point.init(-1, 0, -1);
-    const point_right = Point.init(1, 0, -1);
-
-    try current_world.objs.appendBounded(.init(Sphere.init(point_ground, 100, material_ground)));
-    try current_world.objs.appendBounded(.init(Sphere.init(point_center, 0.5, material_center)));
-    try current_world.objs.appendBounded(.init(Sphere.init(point_left, 0.5, material_left)));
-    try current_world.objs.appendBounded(.init(Sphere.init(point_right, 0.5, material_right)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -100.5, -1.0), 100, material_ground)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 0, -1.2), 0.5, material_center)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.5, material_left)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1,0,-1), 0.4, material_bubble)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(1,0,-1), 0.5, material_right)));
     return;
 }
 
