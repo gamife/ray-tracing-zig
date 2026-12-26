@@ -88,6 +88,31 @@ pub const MaterialDyn = union(enum) {
     }
 };
 
+pub const UnitF64 = struct {
+    const Self = @This();
+    raw: f64,
+    pub fn init(raw: f64) !Self {
+        if (!(raw >= 0 and raw <= 1)) {
+            return error.OutOfRange;
+        }
+        return Self{ .raw = raw };
+    }
+    pub fn init_unwrap(raw: f64) Self {
+        return init(raw) catch |err| std.debug.panic("raw: {any}, error: {any}", .{ raw, err });
+    }
+    pub fn init_slient(raw: f64) Self {
+        return init(raw) catch default: {
+            if (raw < 0) {
+                break :default Self{ .raw = 0 };
+            } else {
+                break :default Self{ .raw = 1 };
+            }
+        };
+    }
+    pub fn inner(self: Self) f64 {
+        return self.raw;
+    }
+};
 /// 初始化 enum
 ///
 /// pub fn init(impl: anytype) Self {
@@ -107,14 +132,22 @@ pub fn init_enum_by_type(ET: type, impl: anytype) ET {
 
 pub const Metal = struct {
     albedo: Color,
-    pub fn init(x: f64, y: f64, z: f64) Metal {
+    fuzz: UnitF64,
+    rand: std.Random,
+    pub fn init(x: f64, y: f64, z: f64, fuzz: UnitF64, rand: std.Random) Metal {
         return .{
             .albedo = Color.init(x, y, z),
+            .fuzz = fuzz,
+            .rand = rand,
         };
     }
     pub fn scatter(self: *const Metal, ray_in: Ray, hit_record: HitRecord) ?ScatterRecord {
         const reflect_dir = ray_in.direction.reflect(hit_record.normal);
-        const new_ray: Ray = Ray.init(hit_record.p, reflect_dir);
+        const fuzz_dir = reflect_dir.unit_vector().add(Vec3.random_unit_sphere(self.rand).scale(self.fuzz.raw));
+        if (fuzz_dir.dot(hit_record.normal) < 0) {
+            return null;
+        }
+        const new_ray: Ray = Ray.init(hit_record.p, fuzz_dir);
         return ScatterRecord{
             .ray = new_ray,
             .attenuation = self.albedo,
@@ -132,7 +165,7 @@ pub const Lambertion = struct {
         };
     }
     pub fn scatter(self: *const Lambertion, _: Ray, hit_record: HitRecord) ?ScatterRecord {
-        const new_direction = Vec3.random_unit_square(self.rand);
+        const new_direction = Vec3.random_unit_sphere(self.rand);
         var reflection_direction = hit_record.normal.add(new_direction);
         // 舍弃太接近于0的
         if (Vec3.near_zero(reflection_direction)) {
@@ -173,8 +206,8 @@ pub const FaceDir = enum {
 fn init_world(current_world: *World, rand: std.Random) !void {
     const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
     const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    const material_left = MaterialDyn.init(Metal.init(0.8, 0.8, 0.8));
-    const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2));
+    const material_left = MaterialDyn.init(Metal.init(0.8, 0.8, 0.8, UnitF64.init_unwrap(0.3), rand));
+    const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
 
     const point_ground = Point.init(0, -100.5, -1.0);
     const point_center = Point.init(0, 0, -1.2);
@@ -374,7 +407,7 @@ pub const Camera = struct {
             return Color.zero;
         }
         // [-1,1]
-        const unit_dir = ray.direction.unitVector();
+        const unit_dir = ray.direction.unit_vector();
         // [0,1] a=(y-min)/(max-min)=(y+1)/2
         const a = 0.5 * (unit_dir.y() + 1.0);
         const start_color = Color.init(1.0, 1.0, 1.0);
@@ -506,7 +539,7 @@ pub const Vec3 = struct {
         return std.math.sqrt(self.dot_self());
     }
 
-    pub fn unitVector(self: Vec3) Vec3 {
+    pub fn unit_vector(self: Vec3) Vec3 {
         return self.scale(1.0 / self.length());
     }
     pub fn near_zero(self: Vec3) bool {
@@ -526,7 +559,7 @@ pub const Vec3 = struct {
         );
     }
     // 返回单位球内的随机向量
-    fn random_unit_square(rand: std.Random) Vec3 {
+    fn random_unit_sphere(rand: std.Random) Vec3 {
         var lensq: f64 = 0;
         var square_vec3: Vec3 = undefined;
         while (true) {
@@ -543,7 +576,7 @@ pub const Vec3 = struct {
         return square_vec3.scale(len);
     }
     fn random_on_hemisphere(rand: std.Random, normal: Vec3) Vec3 {
-        const r = random_unit_square(rand);
+        const r = random_unit_sphere(rand);
         if (normal.dot(r) > 0) {
             return r;
         } else {
