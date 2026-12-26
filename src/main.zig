@@ -137,7 +137,7 @@ pub const Dielectric = struct {
     refraction_index: f64, // 折射率
     rand: std.Random,
 
-    pub fn init(refraction_index: f64, rand:std.Random) Self {
+    pub fn init(refraction_index: f64, rand: std.Random) Self {
         return .{
             .refraction_index = refraction_index,
             .rand = rand,
@@ -156,7 +156,7 @@ pub const Dielectric = struct {
         const sin_theta = sqrt(1 - cos_theta * cos_theta);
 
         const cannot_refract = ri * sin_theta > 1.0;
-        const new_direction = if (cannot_refract or reflectance(cos_theta, ri)>random_f64_range(self.rand,0,1))  
+        const new_direction = if (cannot_refract or reflectance(cos_theta, ri) > random_f64_range(self.rand, 0, 1))
             unit_in.reflect(hit_record.normal)
         else
             unit_in.refract(hit_record.normal, ri);
@@ -171,10 +171,10 @@ pub const Dielectric = struct {
             .attenuation = attenuation,
         };
     }
-    pub fn reflectance(cosine: f64, refraction_index: f64) f64{
-        const r0 = (1-refraction_index)/(1.0+refraction_index);
-        const r2 = r0*r0;
-        return r2*(1-r2)*math.pow(f64, 1.0-cosine, 5);
+    pub fn reflectance(cosine: f64, refraction_index: f64) f64 {
+        const r0 = (1 - refraction_index) / (1.0 + refraction_index);
+        const r2 = r0 * r0;
+        return r2 * (1 - r2) * math.pow(f64, 1.0 - cosine, 5);
     }
 };
 
@@ -252,17 +252,24 @@ pub const FaceDir = enum {
 };
 
 fn init_world(current_world: *World, rand: std.Random) !void {
+    // const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
+    // const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
+    // const material_left = MaterialDyn.init(Dielectric.init(1.5, rand));
+    // const material_bubble = MaterialDyn.init(Dielectric.init(1.0 / 1.5, rand));
+    // const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
+
+    // try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -100.5, -1.0), 100, material_ground)));
+    // try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 0, -1.2), 0.5, material_center)));
+    // try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.5, material_left)));
+    // try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.4, material_bubble)));
+    // try current_world.objs.appendBounded(.init(Sphere.init(.init(1, 0, -1), 0.5, material_right)));
+
+    const R: f64 = math.tan(math.pi / 4.0);
     const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
     const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    const material_left = MaterialDyn.init(Dielectric.init(1.5, rand));
-    const material_bubble = MaterialDyn.init(Dielectric.init(1.0/1.5, rand));
-    const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
 
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -100.5, -1.0), 100, material_ground)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 0, -1.2), 0.5, material_center)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.5, material_left)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1,0,-1), 0.4, material_bubble)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(1,0,-1), 0.5, material_right)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(-R, 0, -1.0), R, material_ground)));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(R, 0, -1.0), R, material_center)));
     return;
 }
 
@@ -347,6 +354,7 @@ pub const Camera = struct {
     camera_center: Point = Point.init(0, 0, 0),
     samples_pre_pixel: usize = 10, // 抗锯齿, 随机位置的次数, 颜色取平均
     max_depth: usize = 10, // 计算漫反射颜色的最大深度, 防止爆栈
+    vfov: f64 = 90,
 
     image_height: usize = undefined,
     Viewport_Width: f64 = undefined,
@@ -361,6 +369,10 @@ pub const Camera = struct {
 
     fn init(self: *Camera) void {
         self.image_height = @max(1, @as(usize, @floor(@as(f64, @floatFromInt(self.image_width)) / self.aspect_ratio)));
+
+        const theta: f64 = math.pi * self.vfov / 180;
+        const h = math.tan(theta / 2);
+        self.Viewport_Height = h * self.focal_length * 2;
         self.Viewport_Width = self.Viewport_Height * (@as(f64, @floatFromInt(self.image_width)) / @as(f64, @floatFromInt(self.image_height)));
 
         self.viewport_u = Vec3.init(self.Viewport_Width, 0, 0);
