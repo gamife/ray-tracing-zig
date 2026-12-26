@@ -174,7 +174,7 @@ pub const Dielectric = struct {
     pub fn reflectance(cosine: f64, refraction_index: f64) f64 {
         const r0 = (1 - refraction_index) / (1.0 + refraction_index);
         const r2 = r0 * r0;
-        return r2 * (1 - r2) * math.pow(f64, 1.0 - cosine, 5);
+        return r2 + (1 - r2) * math.pow(f64, 1.0 - cosine, 5);
     }
 };
 
@@ -631,7 +631,7 @@ pub const Vec3 = struct {
         }
 
         const len = sqrt(lensq);
-        return square_vec3.scale(len);
+        return square_vec3.div_scalar(len);
     }
     fn random_on_hemisphere(rand: std.Random, normal: Vec3) Vec3 {
         const r = random_unit_sphere(rand);
