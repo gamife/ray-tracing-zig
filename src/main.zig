@@ -55,10 +55,12 @@ pub fn main(init: std.process.Init) !void {
     try init_world(&current_world, rand);
 
     var current_camera = Camera{
-        .lookfrom = .init(-2,2,1),
-        .lookat = .init(0,0,-1),
-        .vup = .init(0,1,0),
-        .vfov = 20, 
+        .lookfrom = .init(-2, 2, 1),
+        .lookat = .init(0, 0, -1),
+        .vup = .init(0, 1, 0),
+        .vfov = 20,
+        .focus_dist = 3.4,
+        .defocus_angle = 10.0,
     };
     current_camera.init();
     try current_camera.render(&file_writer.interface, rand, &current_world);
@@ -346,15 +348,16 @@ pub const Camera = struct {
     image_width: usize = 400,
     aspect_ratio: f64 = 16.0 / 9.0,
     viewport_height: f64 = 2.0,
-    focal_length: f64 = 1.0,
+    // focal_length: f64 = 1.0,    //
     camera_center: Point = Point.init(0, 0, 0),
     samples_pre_pixel: usize = 10, // 抗锯齿, 随机位置的次数, 颜色取平均
     max_depth: usize = 10, // 计算漫反射颜色的最大深度, 防止爆栈
     vfov: f64 = 90,
-    lookfrom: Vec3 =.init(0,0,0),
-    lookat: Vec3 = .init(0,0,-1),
-    vup: Vec3 = .init(0,1,0),
-    
+    lookfrom: Vec3 = .init(0, 0, 0),
+    lookat: Vec3 = .init(0, 0, -1),
+    vup: Vec3 = .init(0, 1, 0),
+    focus_dist: f64 = 10,
+    defocus_angle: f64 = 0,
 
     image_height: usize = undefined,
     viewport_width: f64 = undefined,
@@ -370,16 +373,18 @@ pub const Camera = struct {
     u: Vec3 = undefined,
     v: Vec3 = undefined,
     w: Vec3 = undefined,
-    
+    defocus_disk_u: Vec3 = undefined,
+    defocus_disk_v: Vec3 = undefined,
+
     fn init(self: *Camera) void {
         self.camera_center = self.lookfrom;
-        self.focal_length = self.lookfrom.sub(self.lookat).length();
-        
+        // self.focal_length = self.lookfrom.sub(self.lookat).length();
+
         self.image_height = @max(1, @as(usize, @floor(@as(f64, @floatFromInt(self.image_width)) / self.aspect_ratio)));
 
         const theta: f64 = math.pi * self.vfov / 180;
         const h = math.tan(theta / 2);
-        self.viewport_height = h * self.focal_length * 2;
+        self.viewport_height = h * self.focus_dist * 2;
         self.viewport_width = self.viewport_height * (@as(f64, @floatFromInt(self.image_width)) / @as(f64, @floatFromInt(self.image_height)));
 
         self.w = self.lookfrom.sub(self.lookat).unit_vector();
@@ -388,18 +393,21 @@ pub const Camera = struct {
 
         self.viewport_u = self.u.scale(self.viewport_width);
         self.viewport_v = self.v.scale(-1 * self.viewport_height);
-        
 
         self.pixel_delta_u = self.viewport_u.div_scalar(self.image_width);
         self.pixel_delta_v = self.viewport_v.div_scalar(self.image_height);
 
         self.viewport_upper_left = self.camera_center
-            .sub(self.w.scale(self.focal_length))
+            .sub(self.w.scale(self.focus_dist))
             .sub(self.viewport_u.div_scalar(2))
             .sub(self.viewport_v.div_scalar(2));
-        
+
         self.pixel00_loc = self.viewport_upper_left.add(self.pixel_delta_u.div_scalar(2))
             .add(self.pixel_delta_v.div_scalar(2));
+
+        const defocus_radius = self.focus_dist * math.tan(degrees_to_radians(self.defocus_angle / 2.0));
+        self.defocus_disk_u = self.u.scale(defocus_radius);
+        self.defocus_disk_v = self.v.scale(defocus_radius);
 
         self.samples_pre_pixel_scale = 1.0 / @as(f64, @floatFromInt(self.samples_pre_pixel));
 
@@ -448,8 +456,15 @@ pub const Camera = struct {
             .add(pixel_delta_u.scale(@as(f64, @floatFromInt(i)) + rand_offset_pixel.x()))
             .add(pixel_delta_v.scale(@as(f64, @floatFromInt(j)) + rand_offset_pixel.y()));
 
-        const ray_direction = rand_pixel.sub(camera_center);
-        return Ray.init(camera_center, ray_direction);
+        // 看看光圈大小, 有光圈就随机
+        const ray_origin = if (self.defocus_angle <= 0) camera_center else self.defocus_disk_sample(rand);
+        const ray_direction = rand_pixel.sub(ray_origin);
+        return Ray.init(ray_origin, ray_direction);
+    }
+    // 随机光圈上的一点, 没有厚度
+    fn defocus_disk_sample(self: *const Camera, rand: std.Random) Point {
+        const p = Vec3.random_unit_circle(rand);
+        return self.camera_center.add(self.defocus_disk_u.scale(p.x())).add(self.defocus_disk_v.scale(p.y()));
     }
     fn sample_square(rand: std.Random) Vec3 {
         return Vec3.init(rand.float(f64) - 0.5, rand.float(f64) - 0.5, 0);
@@ -649,6 +664,23 @@ pub const Vec3 = struct {
         const len = sqrt(lensq);
         return square_vec3.div_scalar(len);
     }
+
+    // 圆盘内采样
+    fn random_unit_circle(rand: std.Random) Vec3 {
+        var lensq: f64 = 0;
+        while (true) {
+            const random_vec2 = init(
+                random_f64_range(rand, -1, 1),
+                random_f64_range(rand, -1, 1),
+                0,
+            );
+
+            lensq = random_vec2.dot_self();
+            if (lensq < 1) {
+                return random_vec2;
+            }
+        }
+    }
     fn random_on_hemisphere(rand: std.Random, normal: Vec3) Vec3 {
         const r = random_unit_sphere(rand);
         if (normal.dot(r) > 0) {
@@ -689,4 +721,7 @@ pub fn random_f64_range(
     max: f64,
 ) f64 {
     return random_float_range(rng, f64, min, max);
+}
+pub fn degrees_to_radians(angle: f64) f64 {
+    return math.pi * angle / 180;
 }
