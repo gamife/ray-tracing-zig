@@ -150,8 +150,16 @@ pub const Dielectric = struct {
         };
 
         const unit_in = ray_in.direction.unit_vector();
-        const unit_normal = hit_record.normal.unit_vector();
-        const new_direction = unit_in.refract(unit_normal, ri);
+        const cos_theta = @min(hit_record.normal.dot(unit_in.scale(-1)), 1);
+        const sin_theta = sqrt(1 - cos_theta*cos_theta);
+
+        const cannot_refract = ri*sin_theta > 1.0;
+        const new_direction = if(cannot_refract)
+            unit_in.reflect(hit_record.normal)
+        else
+            unit_in.refract(hit_record.normal, ri);
+        
+            
         // std.debug.print(
         //     "front_face: {}, ri: {}, normal: {}, direction: {}\n",
         //     .{ hit_record.front_face, ri, unit_normal, new_direction },
@@ -240,7 +248,7 @@ pub const FaceDir = enum {
 fn init_world(current_world: *World, rand: std.Random) !void {
     const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
     const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    const material_left = MaterialDyn.init(Dielectric.init(1.50));
+    const material_left = MaterialDyn.init(Dielectric.init(1.0 / 1.33));
     const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
 
     const point_ground = Point.init(0, -100.5, -1.0);
