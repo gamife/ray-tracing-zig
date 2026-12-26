@@ -47,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
     var file_buffer: [4096]u8 = undefined;
     var file_writer = file.writer(io, &file_buffer);
 
-    const WorldMaxObj = 10;
+    const WorldMaxObj = 1000;
     var world_buffer: [WorldMaxObj]HitAble = undefined;
     var current_world: World = .{
         .objs = .initBuffer(&world_buffer),
@@ -55,12 +55,16 @@ pub fn main(init: std.process.Init) !void {
     try init_world(&current_world, rand);
 
     var current_camera = Camera{
-        .lookfrom = .init(-2, 2, 1),
-        .lookat = .init(0, 0, -1),
+        .image_width = 1200,
+        .samples_per_pixel = 50,
+        .max_depth = 50,
+
+        .lookfrom = .init(13, 2, 3),
+        .lookat = .init(0, 0, 0),
         .vup = .init(0, 1, 0),
         .vfov = 20,
-        .focus_dist = 3.4,
-        .defocus_angle = 10.0,
+        .focus_dist = 10,
+        .defocus_angle = 0.6,
     };
     current_camera.init();
     try current_camera.render(&file_writer.interface, rand, &current_world);
@@ -256,17 +260,47 @@ pub const FaceDir = enum {
 };
 
 fn init_world(current_world: *World, rand: std.Random) !void {
-    const material_ground = MaterialDyn.init(Lambertion.init(0.8, 0.8, 0, rand));
-    const material_center = MaterialDyn.init(Lambertion.init(0.1, 0.2, 0.5, rand));
-    const material_left = MaterialDyn.init(Dielectric.init(1.5, rand));
-    const material_bubble = MaterialDyn.init(Dielectric.init(1.0 / 1.5, rand));
-    const material_right = MaterialDyn.init(Metal.init(0.8, 0.6, 0.2, UnitF64.init_unwrap(1.0), rand));
+    const material_ground = MaterialDyn.init(Lambertion.init(0.5, 0.5, 0.5, rand));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -1000, 0), 1000, material_ground)));
 
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, -100.5, -1.0), 100, material_ground)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 0, -1.2), 0.5, material_center)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.5, material_left)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(-1, 0, -1), 0.4, material_bubble)));
-    try current_world.objs.appendBounded(.init(Sphere.init(.init(1, 0, -1), 0.5, material_right)));
+    var aa: isize = -11;
+    while (aa < 11) : (aa += 1) {
+        var bb: isize = -11;
+        while (bb < 11) : (bb += 1) {
+            const a: f64 = @floatFromInt(aa);
+            const b: f64 = @floatFromInt(bb);
+
+            const choose_mat = random_f64_range(rand, 0, 1);
+            const center: Point = .init(
+                a + 0.9 * random_f64_range(rand, 0, 1),
+                0.2,
+                b + 0.9 * random_f64_range(rand, 0, 1),
+            );
+
+            if (center.sub(Point.init(4, 0.2, 0)).length() > 0.9) {
+                if (choose_mat < 0.8) {
+                    const albedo = Color.random(rand).hadamard_product(Color.random(rand));
+                    const m = MaterialDyn.init(Lambertion.init(albedo.x(), albedo.y(), albedo.z(), rand));
+                    try current_world.objs.appendBounded(.init(Sphere.init(center, 0.2, m)));
+                } else if (choose_mat < 0.95) {
+                    const albedo = Color.random_range(rand, 0.5, 1);
+                    const fuzz = UnitF64.init_unwrap(random_f64_range(rand, 0, 0.5));
+                    const m = MaterialDyn.init(Metal.init(albedo.x(), albedo.y(), albedo.z(), fuzz, rand));
+                    try current_world.objs.appendBounded(.init(Sphere.init(center, 0.2, m)));
+                } else {
+                    const m = MaterialDyn.init(Dielectric.init(1.5, rand));
+                    try current_world.objs.appendBounded(.init(Sphere.init(center, 0.2, m)));
+                }
+            }
+        }
+    }
+
+    const m1 = MaterialDyn.init(Dielectric.init(1.5, rand));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(0, 1, 0), 1.0, m1)));
+    const m2 = MaterialDyn.init(Lambertion.init(0.4, 0.2, 0.1, rand));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(-4, 1, 0), 1.0, m2)));
+    const m3 = MaterialDyn.init(Metal.init(0.7, 0.6, 0.5, .init_unwrap(0.0), rand));
+    try current_world.objs.appendBounded(.init(Sphere.init(.init(4, 1, 0), 1.0, m3)));
 
     return;
 }
@@ -350,7 +384,7 @@ pub const Camera = struct {
     viewport_height: f64 = 2.0,
     // focal_length: f64 = 1.0,    //
     camera_center: Point = Point.init(0, 0, 0),
-    samples_pre_pixel: usize = 10, // 抗锯齿, 随机位置的次数, 颜色取平均
+    samples_per_pixel: usize = 10, // 抗锯齿, 随机位置的次数, 颜色取平均
     max_depth: usize = 10, // 计算漫反射颜色的最大深度, 防止爆栈
     vfov: f64 = 90,
     lookfrom: Vec3 = .init(0, 0, 0),
@@ -409,7 +443,7 @@ pub const Camera = struct {
         self.defocus_disk_u = self.u.scale(defocus_radius);
         self.defocus_disk_v = self.v.scale(defocus_radius);
 
-        self.samples_pre_pixel_scale = 1.0 / @as(f64, @floatFromInt(self.samples_pre_pixel));
+        self.samples_pre_pixel_scale = 1.0 / @as(f64, @floatFromInt(self.samples_per_pixel));
 
         std.debug.print("\n>>> image_w: {any} \n", .{self.image_width});
         std.debug.print("\n>>> image_h: {any} \n", .{self.image_height});
@@ -417,7 +451,7 @@ pub const Camera = struct {
         std.debug.print("\n>>> viewport_h: {any} \n", .{self.viewport_height});
         std.debug.print("\n>>> pixel_delta_u: {any} \n", .{self.pixel_delta_u});
         std.debug.print("\n>>> pixel_delta_v: {any} \n", .{self.pixel_delta_v});
-        std.debug.print("\n>>> sample: {any} \n", .{self.samples_pre_pixel});
+        std.debug.print("\n>>> sample: {any} \n", .{self.samples_per_pixel});
         std.debug.print("\n>>> sample_scale: {any} \n", .{self.samples_pre_pixel_scale});
     }
 
@@ -432,7 +466,7 @@ pub const Camera = struct {
             for (0..w) |i| {
                 var color_sum = Vec3.zero;
 
-                for (0..self.samples_pre_pixel) |_| {
+                for (0..self.samples_per_pixel) |_| {
                     const r = self.get_ray(i, j, rand);
                     const single_color = ray_color(rand, r, world, max_depth);
                     color_sum = color_sum.add(single_color);
